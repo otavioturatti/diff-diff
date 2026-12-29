@@ -3351,6 +3351,36 @@ class TestWithheldForAnotherReason:
         self.test_reason_is_named(case, True)
         assert tried == sizes
 
+    @pytest.mark.parametrize("case", ["slopes", "one treated unit"])
+    def test_search_counts_withheld_fits_as_non_rejections(self, case):
+        """Eight of ten fits give no inference and two reject: the power is 20%, not 100%."""
+        drawn = []
+
+        def generator(n_units=20, seed=0, **_):
+            d = self._slopes(n_units, seed)
+            d["y"] += 20 * ((d["g"] == 2) & (d["t"] == 2))
+            drawn.append(seed)
+            if len(drawn) % 5 == 0:
+                d["x"] = np.random.default_rng(seed).normal(size=n_units)[d["unit"]]
+            elif case != "slopes":
+                d["g"] = np.where(d["unit"] == 1, 2, 0)
+            return d
+
+        kwargs = dict(
+            data_generator=generator,
+            estimator_kwargs={**self.KW, **(dict(xtvar=["x"]) if case == "slopes" else {})},
+            n_simulations=10,
+            seed=1,
+            progress=False,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            alone = simulate_power(WooldridgeDiD(), n_units=60, **kwargs)
+            found = simulate_sample_size(WooldridgeDiD(), n_range=(60, 200), **kwargs)
+        assert alone.power == 1.0 and alone.n_simulation_failures == 8
+        assert alone.n_simulations == 2
+        assert [step["power"] for step in found.search_path[:2]] == [0.2, 0.2]
+
     def test_one_treated_unit_is_still_a_small_sample(self):
         def one_treated(**kwargs):
             d = self._slopes(**kwargs)

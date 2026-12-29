@@ -24,6 +24,12 @@
     has SE NaN, with a warning from `fit()` or `aggregate()`; it was 0. This also holds for fits
     without covariates.
 ### Fixed
+- **`simulate_sample_size()` counts a simulated fit without inference as a non-rejection** if one side of
+  the comparison is a single cluster or unit, or the slopes of the covariates are not identified. It left
+  such fits out, so a size at which 8 of 10 fits gave no p-value and 2 rejected had a power of 100%, and
+  the search could return a sample that is too small. `simulate_power()` does not change: it leaves them
+  out of `power` and counts them in `n_simulation_failures`.
+### Fixed
 - **Conley standard errors: the warning about a negative eigenvalue does not depend on the units of the
   outcome or of a regressor**: the cutoff was a fixed `-1e-12`, so an outcome in small units, such as
   a rate per person, could silence it, and one in large units could set it off by rounding. It is now `-1e-12` of the

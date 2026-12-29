@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import uuid
 import warnings
-from contextlib import contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
@@ -24,7 +23,6 @@ from typing import (
     Any,
     Callable,
     Dict,
-    Iterator,
     List,
     NamedTuple,
     Optional,
@@ -71,7 +69,6 @@ from diff_diff.wooldridge_results import (
     WooldridgeDiDResults,
     contrast_se,
     standard_error,
-    variance_floor,
 )
 
 if TYPE_CHECKING:
@@ -105,7 +102,6 @@ def _compute_weighted_agg(
     gt_vcov: Optional[np.ndarray],
     alpha: float,
     df: Optional[float] = None,
-    floor: Optional[float] = None,
 ) -> Dict:
     """Compute simple (overall) weighted average ATT and SE via delta method.
 
@@ -126,7 +122,7 @@ def _compute_weighted_agg(
             w_vec = np.array(
                 [gt_weights.get(k, 0) / w_total if k in post_keys else 0.0 for k in gt_keys]
             )
-            se = contrast_se(w_vec, gt_vcov, floor)
+            se = contrast_se(w_vec, gt_vcov)
         else:
             se = float("nan")
 
@@ -252,22 +248,6 @@ def _add_mean_influence(
     vcov = meat(factor * scores + mean_influence)
     vcov[~known, :] = vcov[:, ~known] = np.nan
     return vcov
-
-
-@contextmanager
-def _noting_negative_eigenvalues(active: bool, told: List[bool]) -> Iterator[None]:
-    """Note in ``told`` whether the Conley covariance warns; every warning still goes out."""
-    if not active:
-        yield
-        return
-    caught: List[warnings.WarningMessage] = []
-    try:
-        with warnings.catch_warnings(record=True) as caught:
-            yield
-    finally:
-        for w in caught:
-            told.append("negative eigenvalue" in str(w.message))
-            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
 
 
 def _conley_covariance(
@@ -3686,27 +3666,25 @@ class WooldridgeDiD(BaseEstimator):
 
         # The kernels are built once, for the scores and the covariate means together (below)
         conley_means = estimated_means and self.vcov_type == "conley"
-        conley_told: List[bool] = []
-        with _noting_negative_eigenvalues(self.vcov_type == "conley", conley_told):
-            coefs, resids, vcov = solve_ols(  # type: ignore[call-overload]  # mypy union-explosion limitation at this many Optional args
-                X,
-                y,
-                cluster_ids=cluster_ids,
-                return_vcov=(resolved is None and not conley_means),
-                rank_deficient_action=self.rank_deficient_action,
-                column_names=col_names if not use_full_dummy else None,
-                weights=survey_weights,
-                weight_type=survey_weight_type,
-                cluster_k_adjustment=_cr1_k_adj_w,
-                vcov_type=self.vcov_type,
-                conley_coords=_cl_coords,
-                conley_cutoff_km=self.conley_cutoff_km,
-                conley_metric=self.conley_metric,
-                conley_kernel=self.conley_kernel,
-                conley_time=_cl_time,
-                conley_unit=_cl_unit,
-                conley_lag_cutoff=self.conley_lag_cutoff,
-            )
+        coefs, resids, vcov = solve_ols(  # type: ignore[call-overload]  # mypy union-explosion limitation at this many Optional args
+            X,
+            y,
+            cluster_ids=cluster_ids,
+            return_vcov=(resolved is None and not conley_means),
+            rank_deficient_action=self.rank_deficient_action,
+            column_names=col_names if not use_full_dummy else None,
+            weights=survey_weights,
+            weight_type=survey_weight_type,
+            cluster_k_adjustment=_cr1_k_adj_w,
+            vcov_type=self.vcov_type,
+            conley_coords=_cl_coords,
+            conley_cutoff_km=self.conley_cutoff_km,
+            conley_metric=self.conley_metric,
+            conley_kernel=self.conley_kernel,
+            conley_time=_cl_time,
+            conley_unit=_cl_unit,
+            conley_lag_cutoff=self.conley_lag_cutoff,
+        )
         ties = _require_cells_not_aliased(
             gt_keys,
             coefs,
@@ -3865,21 +3843,20 @@ class WooldridgeDiD(BaseEstimator):
             )
             kept_cols = np.flatnonzero(~np.isnan(coefs))
             if conley_means:
-                with _noting_negative_eigenvalues(True, conley_told):
-                    gt_vcov = _conley_covariance(
-                        mean_influence,
-                        X[:, kept_cols],
-                        np.searchsorted(kept_cols, orig_indices),
-                        resids,
-                        cluster_ids,
-                        coords=_cl_coords,
-                        cutoff=self.conley_cutoff_km,
-                        metric=self.conley_metric,
-                        kernel=self.conley_kernel,
-                        time=_cl_time,
-                        unit=_cl_unit,
-                        lag_cutoff=self.conley_lag_cutoff,
-                    )
+                gt_vcov = _conley_covariance(
+                    mean_influence,
+                    X[:, kept_cols],
+                    np.searchsorted(kept_cols, orig_indices),
+                    resids,
+                    cluster_ids,
+                    coords=_cl_coords,
+                    cutoff=self.conley_cutoff_km,
+                    metric=self.conley_metric,
+                    kernel=self.conley_kernel,
+                    time=_cl_time,
+                    unit=_cl_unit,
+                    lag_cutoff=self.conley_lag_cutoff,
+                )
             else:
                 gt_vcov = _add_mean_influence(
                     gt_vcov,
@@ -3910,11 +3887,9 @@ class WooldridgeDiD(BaseEstimator):
             no_slopes = [gt_keys_ordered[idx] for idx in unknown]
             gt_vcov[unknown, :] = gt_vcov[:, unknown] = np.nan
             mean_influence[:, unknown] = np.nan
-        floor: Optional[float] = None
         if gt_vcov is not None:
-            floor = variance_floor(gt_vcov)
             for key, variance in zip(gt_keys_ordered, np.diag(gt_vcov)):
-                gt_effects[key]["se"] = standard_error(variance, floor)
+                gt_effects[key]["se"] = standard_error(variance)
 
         # 8. Bell-McCaffrey contrast DOF threading for hc2_bm. Computes (in
         # one batched call) the per-coefficient ``df_Satt`` for every
@@ -4116,7 +4091,6 @@ class WooldridgeDiD(BaseEstimator):
                     gt_vcov,
                     self.alpha,
                     df=overall_att_bm_dof,
-                    floor=floor,
                 )
             else:
                 # BM DOF unavailable: preserve att + se from a finite-df run
@@ -4129,7 +4103,6 @@ class WooldridgeDiD(BaseEstimator):
                     gt_vcov,
                     self.alpha,
                     df=df_inf,
-                    floor=floor,
                 )
                 overall = {
                     "att": overall["att"],
@@ -4140,7 +4113,7 @@ class WooldridgeDiD(BaseEstimator):
                 }
         else:
             overall = _compute_weighted_agg(
-                gt_effects, gt_weights, gt_keys_ordered, gt_vcov, self.alpha, df_fallback, floor
+                gt_effects, gt_weights, gt_keys_ordered, gt_vcov, self.alpha, df_fallback
             )
 
         # Metadata
@@ -4194,8 +4167,6 @@ class WooldridgeDiD(BaseEstimator):
             _gt_vcov=gt_vcov,
             _gt_keys=gt_keys_ordered,
             _no_slopes=no_slopes,
-            _variance_floor=floor,
-            _conley_warned=any(conley_told),
             _df_survey=df_inf,
             _bm_per_cell_dof=per_cell_bm_dof,
             _bm_artifacts=bm_artifacts,

@@ -25,39 +25,30 @@ from diff_diff.results_base import (
 from diff_diff.utils import RoundingScreen, safe_inference
 
 
-def variance_floor(vcov: np.ndarray) -> float:
-    """The variance below which a combination of these estimates has no standard error.
-
-    A Conley kernel can give a negative variance; down to this floor it can be rounding.
-    """
-    known = ~np.isnan(np.diag(vcov))
-    vcov = vcov[np.ix_(known, known)]
-    if not np.isfinite(vcov).all():
-        return 0.0
-    sizes = np.abs(np.linalg.eigvalsh(vcov))
-    return -_NEGATIVE_EIGENVALUE_RTOL * float(sizes.max(initial=0.0))
-
-
-def standard_error(variance: float, floor: float) -> float:
-    """Root of ``variance``; NaN if it is NaN or below ``floor`` (see ``variance_floor``)."""
-    return float("nan") if variance < floor else float(np.sqrt(max(variance, 0.0)))
+def standard_error(variance: float) -> float:
+    """Root of ``variance``; NaN if it is NaN or negative, which a Conley kernel can give."""
+    return float("nan") if variance < 0 else float(np.sqrt(variance))
 
 
 def contrast_variance(w_vec: np.ndarray, vcov: np.ndarray) -> float:
-    """Variance of ``w'b``. A NaN in ``vcov`` counts only if ``w`` puts weight on it."""
-    variance = w_vec @ vcov @ w_vec
+    """Variance of ``w'b``. A NaN in ``vcov`` counts only if ``w`` puts weight on it.
+
+    A negative value within the rounding of its own terms is 0. The other estimates do not
+    matter for that: next to one that is much noisier, a negative variance is still negative.
+    """
+    used = w_vec != 0
+    terms = w_vec[used, None] * vcov[np.ix_(used, used)] * w_vec[used]
+    variance = float(w_vec @ vcov @ w_vec)
     if np.isnan(variance):
-        used = w_vec != 0
-        variance = w_vec[used] @ vcov[np.ix_(used, used)] @ w_vec[used]
-    return float(variance)
+        variance = float(terms.sum())
+    if -_NEGATIVE_EIGENVALUE_RTOL * np.abs(terms).sum() <= variance < 0:
+        return 0.0
+    return variance
 
 
-def contrast_se(w_vec: np.ndarray, vcov: np.ndarray, floor: Optional[float] = None) -> float:
+def contrast_se(w_vec: np.ndarray, vcov: np.ndarray) -> float:
     """Standard error of ``w'b``."""
-    variance = contrast_variance(w_vec, vcov)
-    if floor is None:
-        floor = variance_floor(vcov) if variance < 0 else 0.0
-    return standard_error(variance, floor)
+    return standard_error(contrast_variance(w_vec, vcov))
 
 
 @dataclass
@@ -233,10 +224,6 @@ class WooldridgeDiDResults(BaseResults):
     _no_slopes: List[Tuple[Any, Any]] = field(default_factory=list, repr=False)
     """Cells whose ATT is identified while its variation with the covariates is not. Their
     rows and columns of ``_gt_vcov`` are NaN. Empty on results pickled by 4.4.0 or earlier."""
-    _variance_floor: Optional[float] = field(default=None, repr=False)
-    """``variance_floor`` of ``_gt_vcov``. None on results pickled by 4.4.0 or earlier."""
-    _conley_warned: bool = field(default=False, repr=False)
-    """Whether the Conley covariance itself warned in fit() about negative eigenvalues."""
     _df_survey: Optional[int] = field(default=None, repr=False)
     """Survey degrees of freedom for t-distribution inference."""
     _bm_per_cell_dof: Dict[Tuple[Any, Any], float] = field(default_factory=dict, repr=False)
@@ -325,8 +312,6 @@ class WooldridgeDiDResults(BaseResults):
         self.__dict__.setdefault("_survey_cell_weights", False)
         self.__dict__.setdefault("_lone_sides", {})
         self.__dict__.setdefault("_no_slopes", [])
-        self.__dict__.setdefault("_variance_floor", None)
-        self.__dict__.setdefault("_conley_warned", False)
         # 3.x pickles written before the "event" -> "event_study" value
         # unification carry the legacy aggregation_weights key - 3.9-3.13
         # pickles carry BOTH (the old mirror). Drop the legacy key
@@ -382,25 +367,22 @@ class WooldridgeDiDResults(BaseResults):
         """Tell which of the fit's estimates have no SE because their variance is negative."""
         if self._gt_vcov is None:
             return
-        if self._variance_floor is None:  # nonlinear fits
-            self._variance_floor = variance_floor(self._gt_vcov)
         names = [
             f"ATT(g={key[0]}, t={key[1]})"
             for key, variance in zip(self._gt_keys, np.diag(self._gt_vcov))
-            if variance < self._variance_floor and np.isnan(self.group_time_effects[key]["se"])
+            if variance < 0 and np.isnan(self.group_time_effects[key]["se"])
         ]
         post = np.array([self._gt_weights.get(k, 0.0) * (k[1] >= k[0]) for k in self._gt_keys])
         if (
             np.isnan(self.se)
             and post.any()
-            and contrast_variance(post / post.sum(), self._gt_vcov) < self._variance_floor
+            and contrast_variance(post / post.sum(), self._gt_vcov) < 0
         ):
             names.insert(0, "the overall ATT")
             self._headline_se_withheld = True
             self._inference_withheld_reason = "its estimated variance is negative"
             self._withheld_for = "variance"
-        if not self._conley_warned:  # one warning is enough
-            self._tell_negative_variances(names, stacklevel=4)
+        self._tell_negative_variances(names, stacklevel=4)
 
     def _tell_negative_variances(self, names: List[str], stacklevel: int) -> None:
         if not names:
@@ -539,12 +521,10 @@ class WooldridgeDiDResults(BaseResults):
             """Delta-method SE for a linear combination w'β given full vcov."""
             if vcov is None or len(w_vec) != vcov.shape[0]:
                 return float("nan")
-            if self._variance_floor is None:
-                self._variance_floor = variance_floor(vcov)
             variance = contrast_variance(w_vec, vcov)
-            if variance < self._variance_floor:
+            if variance < 0:
                 negative.append(name)
-            return standard_error(variance, self._variance_floor)
+            return standard_error(variance)
 
         # Compute BM contrast DOFs lazily for hc2_bm. ``cells_by_key`` is an
         # ordered mapping of aggregation_key -> list of (g, t) cells; the

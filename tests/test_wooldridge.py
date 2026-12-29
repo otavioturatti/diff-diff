@@ -7279,7 +7279,8 @@ class TestCovariateMeanUncertainty:
             told = [w for w in caught if "materially negative eigenvalue" in str(w.message)]
             if (variances < 0).any():
                 negative += 1
-                assert len(told) == 1 and "withheld (NaN)" in str(told[0].message)
+                named = [w for w in caught if "estimated variance of" in str(w.message)]
+                assert len(told) == len(named) == 1 and "withheld (NaN)" in str(told[0].message)
                 fit.aggregate("event_study")
                 for lag, row in fit.event_study_effects.items():
                     w = np.array([fit._gt_weights[k] * (k[1] - k[0] == lag) for k in fit._gt_keys])
@@ -7305,7 +7306,8 @@ class TestCovariateMeanUncertainty:
             False
         ] * 2
         told = [str(w.message) for w in caught if "negative" in str(w.message)]
-        assert len(told) == 1 and "materially negative eigenvalue" in told[0]
+        assert len(told) == 2 and "materially negative eigenvalue" in told[0]
+        assert "variance of the overall ATT, ATT(g=" in told[1]
         # An average has its own warning, which names it
         with pytest.warns(UserWarning, match=r"variance of group 3\d* is negative") as caught:
             fit.aggregate("group")
@@ -7362,6 +7364,20 @@ class TestCovariateMeanUncertainty:
             # Rounding: the exact variance is 0
             residue = scale * np.array([[1.0, -1.0 - 1e-15], [-1.0 - 1e-15, 1.0]])
             assert contrast_se(np.array([0.5, 0.5]), residue) == 0.0
+
+    def test_negative_variance_next_to_a_much_noisier_cell(self):
+        """It is not taken for rounding of the noisier one: NaN and a warning, not 0."""
+        d = self._panel(60, unbalanced=False)
+        fit = WooldridgeDiD().fit(d, "ols", "unit", "t", "g")
+        noisy = fit._gt_keys.index((3, 5))
+        fit._gt_vcov = np.zeros_like(fit._gt_vcov)
+        np.fill_diagonal(fit._gt_vcov, 1.0)
+        fit._gt_vcov[noisy, noisy] = 2e14
+        first = fit._gt_keys.index((3, 3))
+        fit._gt_vcov[first, first] = -2.0
+        with pytest.warns(UserWarning, match="variance of period 3 is negative"):
+            fit.aggregate("calendar")
+        assert np.isnan(fit.calendar_effects[3]["se"]) and fit.calendar_effects[5]["se"] > 0
 
     def test_conley_builds_each_kernel_once(self):
         calls = []

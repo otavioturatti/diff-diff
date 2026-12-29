@@ -1215,6 +1215,8 @@ class SimulationPowerResults(Diagnostic):
     mean_deff: Optional[float] = None
     mean_icc_realized: Optional[float] = None
     n_simulation_failures: int = 0
+    # The failures without inference because the sample gives none (_LoneSideError, _NoSlopesError)
+    _n_withheld: int = field(default=0, repr=False)
 
     def __post_init__(self):
         """Compute derived statistics."""
@@ -2486,7 +2488,7 @@ def simulate_power(
     primary_p_values: List[float] = []
     primary_rejections: List[bool] = []
     primary_ci_contains: List[bool] = []
-    primary_n_failures = 0
+    primary_n_failures = primary_n_withheld = 0
 
     # Survey DGP truth accumulation (DEFF/ICC are DGP properties,
     # independent of effect size, so averaging across all sims is correct)
@@ -2703,6 +2705,7 @@ def simulate_power(
             primary_rejections = rejections
             primary_ci_contains = ci_contains_true
             primary_n_failures = n_failures
+            primary_n_withheld = n_lone + n_no_slopes
 
     # Compute confidence interval for power (primary effect)
     power_val = all_powers[primary_idx]
@@ -2730,6 +2733,7 @@ def simulate_power(
         coverage=coverage,
         n_simulations=n_valid,
         n_simulation_failures=primary_n_failures,
+        _n_withheld=primary_n_withheld,
         effect_sizes=effect_sizes,
         powers=all_powers,
         true_effect=primary_effect,
@@ -3277,6 +3281,12 @@ def simulate_sample_size(
         not stop the search: it counts as power 0, unless it is the largest one tried
         (the upper end of ``n_range``, or of the automatic range).
 
+    Notes
+    -----
+    A replicate without inference for one of these two reasons counts as a
+    non-rejection in the power of a search step. ``simulate_power()`` leaves it
+    out of ``power`` and counts it in ``n_simulation_failures``.
+
     Examples
     --------
     >>> from diff_diff import simulate_sample_size, DifferenceInDifferences
@@ -3360,7 +3370,9 @@ def simulate_sample_size(
     def _power_at_n(n: int, largest: bool = False) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
         try:
-            pwr = float(simulate_power(n_units=n, seed=step_seed, **common_kwargs).power)
+            step = simulate_power(n_units=n, seed=step_seed, **common_kwargs)
+            # A study of this size without inference does not reject
+            pwr = float(step.power * step.n_simulations / (step.n_simulations + step._n_withheld))
         except _AllWithheldError:
             # One unit on a side, or slopes that are not identified: no p-value at this n, so
             # look at larger samples.
