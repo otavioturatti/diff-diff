@@ -1565,6 +1565,47 @@ class TestLeadsThatTheDataDoNotIdentify:
         above, messages = test_at(1e-6)
         assert above["n_leads"] == n_tested + 1 and above["p_value"] < 1e-100
 
+    @pytest.mark.parametrize("action", ["warn", "silent"])
+    @pytest.mark.parametrize("levels", [True, False])
+    def test_exact_fit_by_a_covariate_with_large_unit_levels(self, levels, action):
+        """Unit levels of 4 to 34 million do not change the test: the unit effects absorb them."""
+        unit, year = np.repeat(np.arange(120), 8), np.tile(np.arange(1, 9), 120)
+        cohort = 4 + 2 * (unit // 40)
+        y = (unit * year + (unit % 3) * year**2) % 7 - 3.0
+        z = (year == cohort - 2) + 2.0**-18 * y  # y = 2**18 * (z - lead -2)
+        if levels:
+            z = z + (-1.0) ** unit * 2.0 ** (22 + (unit // 2) % 4)
+        data = pd.DataFrame({"y": y, "unit": unit, "year": year, "cohort": cohort, "z": z})
+        estimator = ImputationDiD(rank_deficient_action=action)
+        with pytest.warns(RuntimeWarning, match="rounding level"):
+            test = estimator.fit(data, *COLS, covariates=["z"]).pretrend_test()
+        assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"]) and test["n_leads"] == 4
+        estimator = ImputationDiD(pretrends=True, rank_deficient_action=action)
+        with pytest.warns(RuntimeWarning, match="rounding level"):
+            surface = estimator.fit(data, *COLS, covariates=["z"]).aggregate("event_study")
+        table = surface.to_dataframe().set_index("event_time")
+        assert table.loc[-7:-2, ["se", "t_stat", "p_value", "conf_int_lower"]].isna().all(None)
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_covariates_absorbed_by_the_fixed_effects(self, weighted):
+        """They change nothing and are named, in any row order."""
+        data = _adopted_by_all((4, 6, 8, 0))
+        data["level"] = 1e6 * np.sin(data.unit) + 0.1
+        data["both"] = data.level + np.cos(data.year)
+        data["wt"] *= data.unit % 11 != 5
+        survey = {"survey_design": SurveyDesign(weights="wt")} if weighted else {}
+
+        def test_of(rows, *names):
+            result = ImputationDiD().fit(rows, *COLS, covariates=["x", *names], **survey)
+            return _recorded(result.pretrend_test)
+
+        expected, _ = test_of(data)
+        for rows in (data, data.sample(frac=1, random_state=0)):
+            test, messages = test_of(rows, "level", "both")
+            assert test["f_stat"] == pytest.approx(expected["f_stat"], rel=1e-8)
+            assert test["n_leads"] == expected["n_leads"]
+            assert any("['level', 'both'] are collinear with the absorbed" in m for m in messages)
+
     def test_rank_deficient_action_if_a_lead_cannot_be_told_apart(self):
         data, covariates = self._close_to_a_lead(1e-8)
 

@@ -1928,6 +1928,11 @@ class _ImputationAggregationMixin:
         # [time, unit] here preserves the historical time-then-unit sweep order.
         narrow = df_0[[outcome, *all_x_cols, time, unit]].copy()
         _pre_norms = pre_demean_norms(narrow, all_x_cols, weights=survey_weights_0)
+        # The unit effects absorb each unit's first value. Without this, demeaning rounds
+        # a covariate at the size of its unit levels, which can hide an exact fit. The norms
+        # are those of the column as given: what counts as absorbed is the same as in Step 1.
+        for col in covariates or []:
+            narrow[col] -= narrow.groupby(unit)[col].transform("first")
         demeaned, _ = demean_by_groups(
             narrow,
             [outcome, *all_x_cols],

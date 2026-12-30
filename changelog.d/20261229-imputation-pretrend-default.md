@@ -9,8 +9,11 @@
     at an event time that stays appears there, one at an event time that is left out moves the
     coefficients of the others. Size and sign depend on the design: with cohorts 4, 6 and 8 a jump of 1
     at -6 shows as -1 at -4 and -2.
-  - The ATT, the post-treatment rows and the joint tests that gave a number do not change, except joint
-    tests with a covariate that equals or nearly equals a lead or a combination of leads.
+  - The ATT and the post-treatment rows do not change. Joint tests that gave a number do not change either,
+    with three exceptions: a covariate that equals or nearly equals a lead or a combination of leads; a
+    covariate whose unit levels are millions of times larger than its variation within units; and, also
+    without covariates, a combination of leads whose variance is at most 1e-14 of the largest. The
+    covariance then counts as singular, and the test is NaN with a warning.
   - `n_leads` and `df` in the result of `pretrend_test()` count the leads tested, not the leads asked for.
     The others stay in `lead_coefficients` as NaN, and `summary()` lists them.
   - `rank_deficient_action="error"` also raises when a lead and the covariates are too close to collinear
@@ -42,5 +45,8 @@
 - **`ImputationDiD`: joint pre-trend test in panels whose units and periods are linked weakly**, such as
   rotating panels: the unit and period effects are now removed exactly in the regression of the leads.
   Before, what the iterations left of a lead that the data do not identify could count as information.
+- **`ImputationDiD`: pre-treatment rows and joint test with a covariate that has very large unit levels**:
+  removing the unit and period effects rounded the covariate at the size of its levels, and an outcome that
+  it explains exactly could then look very significant. Each unit's first value is now subtracted first.
 - **`ImputationDiD`: when the covariance of the leads counts as singular** no longer depends on which of the
   tied leads are left out. Single directions with a much smaller variance than the others are now tested.
