@@ -7484,13 +7484,36 @@ class TestCovariateMeanUncertainty:
                 fits.append(
                     WooldridgeDiD(**params).fit(data, "ols", "unit", "t", "g", xtvar=["x", "z"])
                 )
-            told = ["left out of the regression" in str(w.message) for w in caught]
+            told = ["the regression leaves them out" in str(w.message) for w in caught]
             assert sum(told) == (left_out and data is d)
             effects = [e["att"] for e in fits[-1].group_time_effects.values()]
             np.testing.assert_allclose(atts[-1], effects, atol=1e-7)
         if not left_out:
             assert fits[1].att == pytest.approx(fits[0].att, rel=1e-7)
             assert fits[1].se == pytest.approx(fits[0].se, rel=1e-7)
+
+    @pytest.mark.parametrize("distance, warned", [(1.155388815947541e-6, True), (2e-6, False)])
+    def test_conley_warns_at_the_cutoff_of_the_regression(self, distance, warned):
+        """At the first distance a singular value is 1e-7 of the largest up to rounding.
+
+        The regression can leave that direction out while the scores use it, or the reverse.
+        """
+        d = self._panel(60, seed=2, unbalanced=False)
+        d["x"] += np.random.default_rng(9).normal(scale=0.15, size=len(d))
+        d["lat"], d["lon"] = 0.0, 2.0 * np.random.default_rng(29).integers(2, size=60)[d["unit"]]
+        d.loc[(d["g"] == 4) & (d["t"] == 4), "ols"] -= 0.12
+        d["z"] = d["x"] + distance * d["z"]
+        d = d.sample(frac=1, random_state=2).reset_index(drop=True)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            WooldridgeDiD(
+                vcov_type="conley",
+                conley_coords=("lat", "lon"),
+                conley_cutoff_km=150.0,
+                conley_lag_cutoff=0,
+            ).fit(d, "ols", "unit", "t", "g", xtvar=["x", "z"])
+        told = [w for w in caught if "1 direction(s) of the design are below" in str(w.message)]
+        assert len(told) == warned
 
     def test_conley_builds_each_kernel_once(self):
         calls = []

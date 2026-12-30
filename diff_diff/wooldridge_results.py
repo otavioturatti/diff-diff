@@ -764,8 +764,8 @@ class WooldridgeDiDResults(BaseResults):
                 raise ValueError(
                     "aggregate(type='simple', weights='cohort_share') is "
                     "not supported on bootstrapped fits "
-                    "(n_bootstrap > 0): the multiplier bootstrap was run "
-                    "on the cell-count-weighted overall ATT at fit time, "
+                    "(n_bootstrap > 0): the multiplier bootstrap is only for "
+                    "the inference of the cell-count-weighted overall ATT, "
                     "and the cohort-share aggregation has no matching "
                     "bootstrap variant yet. Re-fit with n_bootstrap=0 to "
                     "use cohort-share + analytical inference."

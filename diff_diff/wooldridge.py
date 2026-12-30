@@ -274,13 +274,18 @@ def _conley_covariance(
     size = np.linalg.norm(X, axis=0)
     Q, R = np.linalg.qr(X / size)
     U, sv, Vt = np.linalg.svd(R)
-    used = sv > 1e-7 * sv[0]  # the cutoff of linalg._equilibrated_lstsq
-    if not used.all():
+    cutoff_sv = 1e-7 * sv[0]  # as in linalg._equilibrated_lstsq
+    used = sv > cutoff_sv
+    # Rounding can put a direction at the cutoff on the other side there, hence the margin
+    doubtful = int((sv <= 1.01 * cutoff_sv).sum())
+    if doubtful:
         warnings.warn(
-            f"WooldridgeDiD: covariate terms are so nearly collinear that {(~used).sum()} "
-            "direction(s) of the design were left out of the regression. The estimates and "
-            "their Conley standard errors then depend on how the covariates are written. "
-            "Drop one of the nearly equal covariates, or use their difference.",
+            f"WooldridgeDiD: covariate terms are so nearly collinear that {doubtful} "
+            "direction(s) of the design are below, or within 1% of, the limit at which the "
+            "regression leaves them out. The estimates and their Conley standard errors then "
+            "depend on how the covariates are written, and within that 1% the standard errors "
+            "may not match the estimates. Drop one of the nearly equal covariates, or use "
+            "their difference.",
             UserWarning,
             stacklevel=4,
         )

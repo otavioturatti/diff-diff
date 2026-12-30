@@ -27,6 +27,8 @@
   - `vcov_type="conley"`: a cell or average whose variance is negative, which a Conley kernel can give,
     has SE NaN, with a warning from `fit()` or `aggregate()`; it was 0. This also holds for fits
     without covariates.
+  - `vcov_type="conley"`: a warning says when covariates are so nearly collinear that the regression
+    leaves out a direction of the design, or is within 1% of doing so.
 ### Fixed
 - **`simulate_sample_size()` counts a simulated fit without inference as a non-rejection** if one side of
   the comparison is a single cluster or unit, the slopes of the covariates are not identified, or a Conley
