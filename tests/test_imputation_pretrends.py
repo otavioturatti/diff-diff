@@ -1629,6 +1629,26 @@ class TestLeadsThatTheDataDoNotIdentify:
             found.append((test["f_stat"], test["p_value"], table.att[-2], table.se[-2]))
         assert found[0] == pytest.approx(found[1], rel=1e-7)
 
+    @pytest.mark.parametrize("how", ["analytical", "survey", "bootstrap"])
+    def test_unit_labels_of_any_type(self, how):
+        """Covariate levels that differ by unit work with every type of unit label."""
+        data = _adopted_by_all((4, 6, 8, 0))
+        data["z"] = 10.0 * data.unit + data.x
+        survey = {"survey_design": SurveyDesign(weights="wt")} if how == "survey" else {}
+        n_bootstrap = 50 if how == "bootstrap" else 0
+        padded = data.unit.map("{:03d}".format)
+        found = []
+        for labels in (data.unit, data.unit.astype("category"), padded, padded.astype("category")):
+            estimator = ImputationDiD(pretrends=True, n_bootstrap=n_bootstrap, seed=3)
+            result = estimator.fit(data.assign(unit=labels), *COLS, covariates=["z"], **survey)
+            tables = [result.aggregate(a).to_dataframe() for a in ("event_study", "group")]
+            numbers = [t.select_dtypes("number").to_numpy(float).ravel() for t in tables]
+            test = result.pretrend_test()
+            found.append(np.r_[test["f_stat"], test["p_value"], np.concatenate(numbers)])
+        assert np.isfinite(found[0][:2]).all()
+        for other in found[1:]:
+            np.testing.assert_allclose(other, found[0], rtol=1e-9)
+
     @pytest.mark.parametrize("weighted", [False, True])
     def test_covariates_absorbed_by_the_fixed_effects(self, weighted):
         """They change nothing and are named, in any row order."""

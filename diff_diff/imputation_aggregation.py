@@ -1934,13 +1934,15 @@ class _ImputationAggregationMixin:
         # where the subtraction itself would round (one huge value among small ones) stay
         # as they are. The norms are those of the column as given: what counts as absorbed
         # is the same as in Step 1.
+        codes = pd.factorize(narrow[unit])[0]
         for col in covariates or []:
             x = narrow[col].to_numpy(dtype=np.float64)
-            smallest_first = narrow.iloc[np.lexsort((x, np.abs(x)))]
-            level = narrow[unit].map(smallest_first.groupby(unit)[col].first())
+            order = np.lexsort((x, np.abs(x), codes))
+            first = order[np.diff(codes[order], prepend=-1) > 0]
+            level = x[first][codes]
             shifted = x - level
-            rounded = narrow.loc[x - shifted != level, unit]
-            narrow[col] = shifted.where(~narrow[unit].isin(rounded), x)
+            rounded = np.bincount(codes, weights=x - shifted != level) > 0
+            narrow[col] = np.where(rounded[codes], x, shifted)
         demeaned, _ = demean_by_groups(
             narrow,
             [outcome, *all_x_cols],
