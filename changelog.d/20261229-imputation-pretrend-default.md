@@ -47,6 +47,7 @@
   Before, what the iterations left of a lead that the data do not identify could count as information.
 - **`ImputationDiD`: pre-treatment rows and joint test with a covariate that has very large unit levels**:
   removing the unit and period effects rounded the covariate at the size of its levels, and an outcome that
-  it explains exactly could then look very significant. Each unit's first value is now subtracted first.
+  it explains exactly could then look very significant. Each unit's value closest to zero is now subtracted
+  first, where that is possible without rounding.
 - **`ImputationDiD`: when the covariance of the leads counts as singular** no longer depends on which of the
   tied leads are left out. Single directions with a much smaller variance than the others are now tested.

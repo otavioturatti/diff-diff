@@ -1586,6 +1586,49 @@ class TestLeadsThatTheDataDoNotIdentify:
         table = surface.to_dataframe().set_index("event_time")
         assert table.loc[-7:-2, ["se", "t_stat", "p_value", "conf_int_lower"]].isna().all(None)
 
+    @pytest.mark.parametrize("zero_year", [3, None])
+    @pytest.mark.parametrize("slope", [0.05, 0.6])
+    def test_covariate_with_a_huge_value_in_one_year(self, slope, zero_year):
+        """The year effects absorb 2**31 in year 1; it must not round the rest of the column."""
+        data = _adopted_by_all((4, 6, 8, 0))
+        x = (-1.0) ** (data.unit + data.year)
+        if zero_year is None:  # no row equals 0, and units differ in their smallest value
+            x = np.random.default_rng(7).integers(-16, 16, len(data)) / 8 + 1 / 16
+        x = np.where(data.year.isin([1, zero_year]), 0.0, x)
+        small = 1.0 * ((data.cohort > 0) & (data.year == data.cohort - 2)) + 2.0**-22 * x
+        data["z"] = small + 2.0**31 * (data.year == 1)
+        data["y"] += slope * x
+
+        # Explicit dummies. Leads and z span the same as leads and x, which is far from
+        # collinear: b * lead + c * z = (b + c) * lead + c * 2**-22 * x.
+        rows = data[(data.cohort == 0) | (data.year < data.cohort)]
+        event_time = np.where(rows.cohort > 0, rows.year - rows.cohort, 0)
+        columns = [1.0 * (event_time == h) for h in range(-7, -1)] + [x[rows.index]]
+        dummies = [pd.get_dummies(rows[c], dtype=float).to_numpy() for c in ("unit", "year")]
+        X = np.column_stack([*columns, *dummies])
+        back = np.eye(6, X.shape[1])
+        back[-1, 6] = -(2.0**22)
+        inverse = np.linalg.pinv(X)
+        residual = rows.y.to_numpy() - X @ (inverse @ rows.y.to_numpy())
+        scores = np.zeros((160, 6))
+        np.add.at(scores, rows.unit.to_numpy(), (back @ inverse).T * residual[:, None])
+        beta, shape = back @ inverse @ rows.y.to_numpy(), scores.T @ scores
+        n, n_columns = len(rows), 7 + rows.year.nunique()  # units are nested in the clusters
+        factor = 160 / 159 * (n - 1) / (n - n_columns)
+
+        found = []
+        for first in (1, 3):
+            by_order = data.assign(later=data.year != first).sort_values(["unit", "later", "year"])
+            result = ImputationDiD(pretrends=True).fit(by_order, *COLS, covariates=["z"])
+            test = result.pretrend_test()
+            table = result.aggregate("event_study").to_dataframe().set_index("event_time")
+            assert test["lead_coefficients"][-2] == pytest.approx(beta[-1], rel=1e-6)
+            assert table.se[-2] == pytest.approx(np.sqrt(factor * shape[-1, -1]), rel=1e-6)
+            expected = beta @ np.linalg.solve(factor * shape, beta) / 6
+            assert test["f_stat"] == pytest.approx(expected, rel=1e-6)
+            found.append((test["f_stat"], test["p_value"], table.att[-2], table.se[-2]))
+        assert found[0] == pytest.approx(found[1], rel=1e-7)
+
     @pytest.mark.parametrize("weighted", [False, True])
     def test_covariates_absorbed_by_the_fixed_effects(self, weighted):
         """They change nothing and are named, in any row order."""
