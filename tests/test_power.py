@@ -3381,6 +3381,42 @@ class TestWithheldForAnotherReason:
         assert alone.n_simulations == 2
         assert [step["power"] for step in found.search_path[:2]] == [0.2, 0.2]
 
+    def test_search_counts_negative_variances_as_non_rejections(self):
+        """Nine of ten Conley fits reject and one has a negative variance: 90%, not 100%."""
+        drawn = []
+
+        def generator(**_):
+            d = self._negative()
+            drawn.append(0)
+            if len(drawn) % 10:
+                d["lon"] = 1.0 * d["unit"]  # no neighbours
+                d["y"] += 20 * ((d["g"] > 0) & (d["t"] >= d["g"]))
+            return d
+
+        estimator = WooldridgeDiD(
+            cohort_trends=True,
+            vcov_type="conley",
+            conley_coords=("lat", "lon"),
+            conley_cutoff_km=0.22,
+            conley_metric="euclidean",
+            conley_kernel="uniform",
+            conley_lag_cutoff=2,
+        )
+        kwargs = dict(
+            data_generator=generator,
+            estimator_kwargs=self.KW,
+            n_simulations=10,
+            seed=1,
+            progress=False,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            alone = simulate_power(estimator, n_units=60, **kwargs)
+            found = simulate_sample_size(estimator, n_range=(60, 90), power=0.95, **kwargs)
+        assert alone.power == 1.0 and alone.n_simulation_failures == 1
+        assert [step["power"] for step in found.search_path[:2]] == [0.9, 0.9]
+        assert found.power_at_n == 0.9
+
     def test_one_treated_unit_is_still_a_small_sample(self):
         def one_treated(**kwargs):
             d = self._slopes(**kwargs)

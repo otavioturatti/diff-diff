@@ -7390,9 +7390,41 @@ class TestCovariateMeanUncertainty:
         for scale in (1.0, 1e-20, 1e12):
             assert np.isnan(contrast_se(np.array([0.5, 0.5]), scale * vcov))
             assert contrast_se(np.array([1.0, 0.0]), scale * vcov) == np.sqrt(scale)
-            # Rounding: the exact variance is 0
-            residue = scale * np.array([[1.0, -1.0 - 1e-15], [-1.0 - 1e-15, 1.0]])
-            assert contrast_se(np.array([0.5, 0.5]), residue) == 0.0
+            # Rounding, on either side of the exact 0
+            for off in (-1.0 - 1e-15, -1.0 + 1e-15):
+                residue = scale * np.array([[1.0, off], [off, 1.0]])
+                assert np.isnan(contrast_se(np.array([0.5, 0.5]), residue))
+            # Small but not rounding
+            small = scale * np.array([[1.0, -1.0 + 1e-10], [-1.0 + 1e-10, 1.0]])
+            assert contrast_se(np.array([0.5, 0.5]), small) > 0
+        # No variance in any cell, as in a full census: a genuine 0
+        assert contrast_se(np.array([0.5, 0.5]), np.zeros((2, 2))) == 0.0
+
+    @pytest.mark.parametrize("scale", [1.0, 0.01, 3.0, 1e4])
+    @pytest.mark.parametrize("covariates", [{"exovar": ["x"]}, {}], ids=["covariate", "none"])
+    @pytest.mark.parametrize("variance", ["cr1", "hc2_bm", "survey"])
+    def test_average_whose_parts_cancel_is_withheld(self, variance, covariates, scale):
+        """Without noise, effects 1.5 + x and 1.5 - x average to 1.5 in every unit.
+
+        The variance of the average is 0; its rounding residue is no standard error.
+        """
+        x = np.random.default_rng(1).normal(size=30)
+        d = pd.DataFrame(dict(unit=np.repeat(np.arange(30), 3), t=np.tile([1, 2, 3], 30), w=1.0))
+        d["g"], d["x"] = np.where(d["unit"] < 15, 2, 0), x[d["unit"]]
+        effect = np.select([d["t"] == 2, d["t"] == 3], [1.5 + d["x"], 1.5 - d["x"]], 0.0)
+        d["ols"] = scale * (d["unit"] + 0.5 * d["t"] + (d["g"] == 2) * effect)
+        estimator = WooldridgeDiD(vcov_type="hc2_bm" if variance == "hc2_bm" else "hc1")
+        design = SurveyDesign(weights="w", psu="unit") if variance == "survey" else None
+        with pytest.warns(RuntimeWarning, match="1 estimate.*rounding level.*the overall ATT"):
+            fit = estimator.fit(d, "ols", "unit", "t", "g", survey_design=design, **covariates)
+        with pytest.warns(RuntimeWarning, match="1 estimate.*rounding level.*group 2"):
+            fit.aggregate("group")
+        fields = ("se", "t_stat", "p_value", "conf_int")
+        assert_nan_inference({k: getattr(fit, k) for k in fields})
+        assert_nan_inference({k: fit.group_effects[2][k] for k in fields})
+        assert fit.att == pytest.approx(1.5 * scale)
+        cells = fit.group_time_effects.values()
+        assert all(0.1 * scale < c["se"] < scale and c["p_value"] < 0.05 for c in cells)
 
     def test_negative_variance_next_to_a_much_noisier_cell(self):
         """It is not taken for rounding of the noisier one: NaN and a warning, not 0."""

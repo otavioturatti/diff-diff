@@ -33,22 +33,26 @@ def standard_error(variance: float) -> float:
 def contrast_variance(w_vec: np.ndarray, vcov: np.ndarray) -> float:
     """Variance of ``w'b``. A NaN in ``vcov`` counts only if ``w`` puts weight on it.
 
-    A negative value within the rounding of its own terms is 0. The other estimates do not
-    matter for that: next to one that is much noisier, a negative variance is still negative.
+    A value within the rounding of its own terms is 0: their sum cannot tell it from 0. The
+    other estimates do not matter for that: next to one that is much noisier, a negative
+    variance is still negative.
     """
     used = w_vec != 0
     terms = w_vec[used, None] * vcov[np.ix_(used, used)] * w_vec[used]
     variance = float(w_vec @ vcov @ w_vec)
     if np.isnan(variance):
         variance = float(terms.sum())
-    if -_NEGATIVE_EIGENVALUE_RTOL * np.abs(terms).sum() <= variance < 0:
+    if abs(variance) <= _NEGATIVE_EIGENVALUE_RTOL * np.abs(terms).sum():
         return 0.0
     return variance
 
 
 def contrast_se(w_vec: np.ndarray, vcov: np.ndarray) -> float:
-    """Standard error of ``w'b``."""
-    return standard_error(contrast_variance(w_vec, vcov))
+    """Standard error of ``w'b``; NaN also if the variance is 0 only because its terms cancel."""
+    variance = contrast_variance(w_vec, vcov)
+    if variance == 0 and np.diag(vcov)[w_vec != 0].any():
+        return float("nan")
+    return standard_error(variance)
 
 
 @dataclass
@@ -337,6 +341,8 @@ class WooldridgeDiDResults(BaseResults):
         screen = RoundingScreen(self._outcome_scale)
         if not self._bootstrap_used:
             self._screen_overall(screen)
+            if np.isnan(self.se) and self._overall_variance() == 0:
+                screen.withheld.append(("overall", None))
         self._headline_se_withheld = bool(screen.withheld)
         screen.rows(self.group_time_effects, "cell")
         screen.warn("WooldridgeDiD", ("overall", "cell"))
@@ -363,6 +369,13 @@ class WooldridgeDiDResults(BaseResults):
             self._inference_withheld_reason = reason
             self._withheld_for = "slopes"
 
+    def _overall_variance(self) -> float:
+        """The analytical variance of the overall ATT; NaN if there is none."""
+        post = np.array([self._gt_weights.get(k, 0.0) * (k[1] >= k[0]) for k in self._gt_keys])
+        if self._gt_vcov is None or not post.any():
+            return float("nan")
+        return contrast_variance(post / post.sum(), self._gt_vcov)
+
     def _warn_negative_variances(self) -> None:
         """Tell which of the fit's estimates have no SE because their variance is negative."""
         if self._gt_vcov is None:
@@ -372,12 +385,7 @@ class WooldridgeDiDResults(BaseResults):
             for key, variance in zip(self._gt_keys, np.diag(self._gt_vcov))
             if variance < 0 and np.isnan(self.group_time_effects[key]["se"])
         ]
-        post = np.array([self._gt_weights.get(k, 0.0) * (k[1] >= k[0]) for k in self._gt_keys])
-        if (
-            np.isnan(self.se)
-            and post.any()
-            and contrast_variance(post / post.sum(), self._gt_vcov) < 0
-        ):
+        if np.isnan(self.se) and self._overall_variance() < 0:
             names.insert(0, "the overall ATT")
             self._headline_se_withheld = True
             self._inference_withheld_reason = "its estimated variance is negative"
@@ -516,15 +524,20 @@ class WooldridgeDiDResults(BaseResults):
             return float(n_g_per_cohort.get(c[0], 0))
 
         negative: List[str] = []
+        cancelled: List[Tuple[str, Any]] = []  # labels of ``RoundingScreen``
 
-        def _agg_se(w_vec: np.ndarray, name: str) -> float:
+        def _agg_se(w_vec: np.ndarray, name: str, label: Tuple[str, Any]) -> float:
             """Delta-method SE for a linear combination w'β given full vcov."""
             if vcov is None or len(w_vec) != vcov.shape[0]:
                 return float("nan")
-            variance = contrast_variance(w_vec, vcov)
-            if variance < 0:
-                negative.append(name)
-            return standard_error(variance)
+            se = contrast_se(w_vec, vcov)
+            if np.isnan(se):
+                variance = contrast_variance(w_vec, vcov)
+                if variance < 0:
+                    negative.append(name)
+                elif variance == 0:
+                    cancelled.append(label)
+            return se
 
         # Compute BM contrast DOFs lazily for hc2_bm. ``cells_by_key`` is an
         # ordered mapping of aggregation_key -> list of (g, t) cells; the
@@ -776,7 +789,7 @@ class WooldridgeDiDResults(BaseResults):
                             for c in keys_ordered
                         ]
                     )
-                    se = _agg_se(w_vec, "the overall ATT")
+                    se = _agg_se(w_vec, "the overall ATT", ("overall", None))
                     eff = _build_effect(att, se, dofs.get("simple"))
                     self.att = eff["att"]
                     self.se = eff["se"]
@@ -802,7 +815,7 @@ class WooldridgeDiDResults(BaseResults):
                 w_vec = np.array(
                     [_cell_weight(c) / w_total if c in cells else 0.0 for c in keys_ordered]
                 )
-                se = _agg_se(w_vec, f"group {g}")
+                se = _agg_se(w_vec, f"group {g}", ("group", g))
                 result[g] = _build_effect(att, se, dofs.get(g))
             self.group_effects = result
             self.aggregation_weights["group"] = weights
@@ -823,7 +836,7 @@ class WooldridgeDiDResults(BaseResults):
                 w_vec = np.array(
                     [_cell_weight(c) / w_total if c in cells else 0.0 for c in keys_ordered]
                 )
-                se = _agg_se(w_vec, f"period {t}")
+                se = _agg_se(w_vec, f"period {t}", ("period", t))
                 result[t] = _build_effect(att, se, dofs.get(t))
             self.calendar_effects = result
             self.aggregation_weights["calendar"] = weights
@@ -859,12 +872,13 @@ class WooldridgeDiDResults(BaseResults):
                 w_vec = np.array(
                     [_cell_weight(c) / w_total if c in cells else 0.0 for c in keys_ordered]
                 )
-                se = _agg_se(w_vec, f"event time {k}")
+                se = _agg_se(w_vec, f"event time {k}", ("event", k))
                 result[k] = _build_effect(att, se, dofs.get(k))
             self.event_study_effects = result
             self.aggregation_weights["event_study"] = weights
 
         screen = RoundingScreen(self._outcome_scale)
+        screen.withheld.extend(cancelled)
         if type == "simple":
             self._screen_overall(screen)
         elif type == "group":

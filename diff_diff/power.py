@@ -53,8 +53,12 @@ class _NoSlopesError(ValueError):
     """A replicate without inference because covariate slopes are not identified."""
 
 
+class _NegativeVarianceError(ValueError):
+    """A replicate without inference because its estimated variance is negative."""
+
+
 class _AllWithheldError(RuntimeError):
-    """Every replicate was one of these two errors, which a larger sample can cure."""
+    """Every replicate was one of the first two errors, which a larger sample can cure."""
 
 
 @dataclass
@@ -1215,7 +1219,8 @@ class SimulationPowerResults(Diagnostic):
     mean_deff: Optional[float] = None
     mean_icc_realized: Optional[float] = None
     n_simulation_failures: int = 0
-    # The failures without inference because the sample gives none (_LoneSideError, _NoSlopesError)
+    # The failures without inference because the sample gives none (_LoneSideError,
+    # _NoSlopesError, _NegativeVarianceError)
     _n_withheld: int = field(default=0, repr=False)
 
     def __post_init__(self):
@@ -2508,7 +2513,7 @@ def simulate_power(
         p_values: List[float] = []
         rejections: List[bool] = []
         ci_contains_true: List[bool] = []
-        n_failures = n_lone = n_no_slopes = 0
+        n_failures = n_lone = n_no_slopes = n_negative = 0
         last_error = "no simulation was run"
 
         for sim in range(n_simulations):
@@ -2620,7 +2625,11 @@ def simulate_power(
                     reason = getattr(result, "_inference_withheld_reason", None)
                     if reason is None:
                         raise ValueError("standard error at the rounding level of the outcome")
-                    kinds = {"lone side": _LoneSideError, "slopes": _NoSlopesError}
+                    kinds = {
+                        "lone side": _LoneSideError,
+                        "slopes": _NoSlopesError,
+                        "variance": _NegativeVarianceError,
+                    }
                     kind = kinds.get(getattr(result, "_withheld_for", "lone side"), ValueError)
                     raise kind(f"inference withheld: {reason}")
 
@@ -2667,7 +2676,8 @@ def simulate_power(
                 n_failures += 1
                 n_lone += isinstance(e, _LoneSideError)
                 n_no_slopes += isinstance(e, _NoSlopesError)
-                withheld = isinstance(e, (_LoneSideError, _NoSlopesError))
+                n_negative += isinstance(e, _NegativeVarianceError)
+                withheld = isinstance(e, (_LoneSideError, _NoSlopesError, _NegativeVarianceError))
                 last_error = str(e) if withheld else f"{type(e).__name__}: {e}"
                 if progress:
                     print(f"  Warning: Simulation {sim} failed: {e}")
@@ -2705,7 +2715,7 @@ def simulate_power(
             primary_rejections = rejections
             primary_ci_contains = ci_contains_true
             primary_n_failures = n_failures
-            primary_n_withheld = n_lone + n_no_slopes
+            primary_n_withheld = n_lone + n_no_slopes + n_negative
 
     # Compute confidence interval for power (primary effect)
     power_val = all_powers[primary_idx]
@@ -3283,8 +3293,9 @@ def simulate_sample_size(
 
     Notes
     -----
-    A replicate without inference for one of these two reasons counts as a
-    non-rejection in the power of a search step. ``simulate_power()`` leaves it
+    A replicate without inference for one of these two reasons, or because its
+    estimated variance is negative, counts as a non-rejection in the power of a
+    search step if other replicates have inference. ``simulate_power()`` leaves it
     out of ``power`` and counts it in ``n_simulation_failures``.
 
     Examples

@@ -20,15 +20,18 @@
     the cell and of the averages that include it is NaN, with a warning.
   - A panel without noise whose effect varies with the covariates now has a standard error; it was
     NaN.
+  - An average over cells whose variance is 0 up to rounding, because the effects of each unit cancel
+    over time in a panel without noise, has SE NaN with a warning. In fits without covariates it could
+    be a tiny number with a p-value of 0, or 0 without a warning.
   - `vcov_type="conley"`: a cell or average whose variance is negative, which a Conley kernel can give,
     has SE NaN, with a warning from `fit()` or `aggregate()`; it was 0. This also holds for fits
     without covariates.
 ### Fixed
 - **`simulate_sample_size()` counts a simulated fit without inference as a non-rejection** if one side of
-  the comparison is a single cluster or unit, or the slopes of the covariates are not identified. It left
-  such fits out, so a size at which 8 of 10 fits gave no p-value and 2 rejected had a power of 100%, and
-  the search could return a sample that is too small. `simulate_power()` does not change: it leaves them
-  out of `power` and counts them in `n_simulation_failures`.
+  the comparison is a single cluster or unit, the slopes of the covariates are not identified, or a Conley
+  variance is negative. It left such fits out, so a size at which 8 of 10 fits gave no p-value and 2
+  rejected had a power of 100%, and the search could return a sample that is too small. `simulate_power()`
+  leaves them out of `power` and counts them in `n_simulation_failures`.
 ### Fixed
 - **Conley standard errors: the warning about a negative eigenvalue does not depend on the units of the
   outcome or of a regressor**: the cutoff was a fixed `-1e-12`, so an outcome in small units, such as
