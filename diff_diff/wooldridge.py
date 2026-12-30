@@ -264,6 +264,7 @@ def _conley_covariance(
     The influence is that of the scores plus ``mean_influence`` (see ``_add_mean_influence``).
     ``cells`` are the columns of the cells in ``X``. ``X`` has the columns that the solver
     kept, so QR recovers their scores; the inverse of ``X'X`` would lose nearly collinear ones.
+    Directions that the least-squares step left out of the estimates are left out here too.
     """
     from diff_diff.conley import _compute_conley_meat, _validate_conley_kwargs
 
@@ -272,9 +273,18 @@ def _conley_covariance(
     )
     size = np.linalg.norm(X, axis=0)
     Q, R = np.linalg.qr(X / size)
-    contrasts = np.zeros((X.shape[1], len(cells)))
-    contrasts[cells, np.arange(len(cells))] = 1.0 / size[cells]
-    solved = solve_triangular(R, contrasts, trans="T")
+    U, sv, Vt = np.linalg.svd(R)
+    used = sv > 1e-7 * sv[0]  # the cutoff of linalg._equilibrated_lstsq
+    if not used.all():
+        warnings.warn(
+            f"WooldridgeDiD: covariate terms are so nearly collinear that {(~used).sum()} "
+            "direction(s) of the design were left out of the regression. The estimates and "
+            "their Conley standard errors then depend on how the covariates are written. "
+            "Drop one of the nearly equal covariates, or use their difference.",
+            UserWarning,
+            stacklevel=4,
+        )
+    solved = (U[:, used] / sv[used]) @ (Vt[np.ix_(used, cells)] / size[cells])
     influence = (Q @ solved) * residuals[:, None] + mean_influence
     return _compute_conley_meat(
         influence, coords, cutoff, metric, kernel, cluster_ids=cluster_ids, **panel
@@ -4198,7 +4208,9 @@ class WooldridgeDiD(BaseEstimator):
                 averaged = [k in post_keys for k in gt_keys_ordered]
                 share = np.array([gt_weights[k] for k in post_keys]) / w_total_b
                 mean_part = mean_influence[:, averaged] @ share
-            for _ in range(self.n_bootstrap):
+            # Slopes that are not identified: every draw would be NaN
+            no_draws = bool(np.isnan(mean_part).any())
+            for _ in range(0 if no_draws else self.n_bootstrap):
                 if self.bootstrap_weights == "rademacher":
                     cl_weights = rng.choice([-1.0, 1.0], size=n_boot_clusters)
                 elif self.bootstrap_weights == "webb":
@@ -4242,8 +4254,8 @@ class WooldridgeDiD(BaseEstimator):
                     if mean_influence is not None:
                         att_b += float(obs_weights @ mean_part)
                     boot_atts.append(att_b)
-            if boot_atts:
-                boot_se = float(np.std(boot_atts, ddof=1))
+            if boot_atts or no_draws:
+                boot_se = float("nan") if no_draws else float(np.std(boot_atts, ddof=1))
                 t_stat_b, p_b, ci_b = safe_inference(results.att, boot_se, alpha=self.alpha)
                 results.se = boot_se
                 results.t_stat = t_stat_b

@@ -22,7 +22,8 @@
     NaN.
   - An average over cells whose variance is 0 up to rounding, because the effects of each unit cancel
     over time in a panel without noise, has SE NaN with a warning. In fits without covariates it could
-    be a tiny number with a p-value of 0, or 0 without a warning.
+    be a tiny number with a p-value of 0, or 0 without a warning. This holds for analytical standard
+    errors; those of the multiplier bootstrap are not checked for it.
   - `vcov_type="conley"`: a cell or average whose variance is negative, which a Conley kernel can give,
     has SE NaN, with a warning from `fit()` or `aggregate()`; it was 0. This also holds for fits
     without covariates.

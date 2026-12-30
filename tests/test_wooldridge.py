@@ -7440,6 +7440,58 @@ class TestCovariateMeanUncertainty:
             fit.aggregate("calendar")
         assert np.isnan(fit.calendar_effects[3]["se"]) and fit.calendar_effects[5]["se"] > 0
 
+    @pytest.mark.parametrize("distance, left_out", [(1e-5, False), (8e-7, True)])
+    def test_conley_leaves_out_what_the_regression_left_out(self, distance, left_out, monkeypatch):
+        """z is written as x + distance * z. The scores belong to the ATTs that are reported.
+
+        With an outcome as residuals, the score influence sums to the ATTs of that outcome.
+        """
+        import diff_diff.wooldridge as module
+
+        d = self._panel(60, seed=2, unbalanced=False)
+        d["x"] += np.random.default_rng(9).normal(scale=0.15, size=len(d))
+        plain = d.copy()
+        d["z"] = d["x"] + distance * d["z"]
+        params = dict(
+            vcov_type="conley",
+            conley_coords=("lat", "lon"),
+            conley_cutoff_km=150.0,
+            conley_lag_cutoff=1,
+        )
+        outcome, atts = [], []
+        covariance, solve = module._conley_covariance, module.solve_ols
+
+        def recording_solve(X, y, **kwargs):
+            outcome.append(y)
+            return solve(X, y, **kwargs)
+
+        def recording(mean_influence, X, cells, residuals, clusters, **kwargs):
+            with monkeypatch.context() as patch, warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                patch.setattr(
+                    "diff_diff.conley._compute_conley_meat", lambda s, *a, **k: s.sum(axis=0)
+                )
+                nothing = np.zeros_like(mean_influence)
+                atts.append(covariance(nothing, X, cells, outcome[-1], clusters, **kwargs))
+            return covariance(mean_influence, X, cells, residuals, clusters, **kwargs)
+
+        monkeypatch.setattr(module, "solve_ols", recording_solve)
+        monkeypatch.setattr(module, "_conley_covariance", recording)
+        fits = []
+        for data in (plain, d):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                fits.append(
+                    WooldridgeDiD(**params).fit(data, "ols", "unit", "t", "g", xtvar=["x", "z"])
+                )
+            told = ["left out of the regression" in str(w.message) for w in caught]
+            assert sum(told) == (left_out and data is d)
+            effects = [e["att"] for e in fits[-1].group_time_effects.values()]
+            np.testing.assert_allclose(atts[-1], effects, atol=1e-7)
+        if not left_out:
+            assert fits[1].att == pytest.approx(fits[0].att, rel=1e-7)
+            assert fits[1].se == pytest.approx(fits[0].se, rel=1e-7)
+
     def test_conley_builds_each_kernel_once(self):
         calls = []
 
@@ -7548,13 +7600,18 @@ class TestCovariateMeanUncertainty:
         return d
 
     @pytest.mark.parametrize("n_bootstrap", [0, 50])
-    def test_effect_identified_but_not_how_it_varies(self, n_bootstrap):
-        params = dict(n_bootstrap=n_bootstrap, seed=1)
+    def test_effect_identified_but_not_how_it_varies(self, n_bootstrap, monkeypatch):
+        import diff_diff.wooldridge as module
+
+        params, solve, solved = dict(n_bootstrap=n_bootstrap, seed=1), module.solve_ols, []
+        monkeypatch.setattr(module, "solve_ols", lambda *a, **k: solved.append(0) or solve(*a, **k))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             fit = WooldridgeDiD(**params).fit(
                 self._unidentified_slopes(), "ols", "unit", "t", "g", exovar=["x"]
             )
+        assert len(solved) == 1  # no draws, which would all be NaN
+        assert fit._bootstrap_used == (n_bootstrap > 0)
         told = [str(w.message) for w in caught if "how the effect varies" in str(w.message)]
         assert len(told) == 1 and "ATT(g=3, t=3), ATT(g=3, t=4) (" in told[0]
         assert np.isfinite(fit.att)
