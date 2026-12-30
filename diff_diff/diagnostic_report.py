@@ -65,6 +65,7 @@ from diff_diff.results_base import (
     _ANTICIPATION_ADJUSTED_EVENT_TIME,
     Diagnostic,
     _coverage_pct,
+    _json_safe_label,
 )
 
 DIAGNOSTIC_REPORT_SCHEMA_VERSION = "3.0"
@@ -2678,6 +2679,7 @@ class DiagnosticReport:
             "original_se": _to_python_float(getattr(sens, "original_se", None)),
             **self._sensitivity_target(sens),
             "conclusion": conclusion,
+            **_event_times_left_out(sens),
         }
 
     def _sensitivity_target(self, sens: Any) -> Dict[str, Any]:
@@ -2686,7 +2688,8 @@ class DiagnosticReport:
         The default target weights the post-treatment event times equally; the headline
         of a staggered fit weights cohorts by size. ``target_is_headline`` is ``None``
         when one of the two estimates is missing. Only the estimates are compared: a
-        bootstrapped headline has another standard error for the same average.
+        bootstrapped headline has another standard error for the same average. A target
+        without an event time that the headline averages over is another one at any value.
         """
         estimate = _to_python_float(getattr(sens, "original_estimate", None))
         headline = self._extract_headline_metric() or {}
@@ -2695,6 +2698,8 @@ class DiagnosticReport:
         if estimate is not None and value is not None and np.isfinite([estimate, value]).all():
             scale = max(abs(value), se if se is not None and np.isfinite(se) else 0.0)
             is_headline = bool(abs(estimate - value) <= 1e-6 * scale)
+        if estimate is not None and getattr(sens, "post_periods_left_out", None):
+            is_headline = False
         return {
             "target_label": getattr(sens, "target_label", None),
             "target_is_headline": is_headline,
@@ -2738,6 +2743,7 @@ class DiagnosticReport:
             **self._sensitivity_target(obj),
             "conclusion": "single_M_precomputed",
             "precomputed": True,
+            **_event_times_left_out(obj),
         }
 
     def _check_bacon(self) -> Dict[str, Any]:
@@ -4920,6 +4926,27 @@ def _smallest_failing_grid_m_dr(sens: Dict[str, Any]) -> Optional[float]:
     return None
 
 
+def _event_times_left_out(sens: Any) -> Dict[str, Any]:
+    """Schema keys for estimated post-treatment event times that HonestDiD leaves out, if any."""
+    left_out = getattr(sens, "post_periods_left_out", None)
+    if not left_out:
+        return {}
+    keys = {
+        "event_times_used": [_json_safe_label(t) for t in sens.post_periods_used or []],
+        "event_times_left_out": [_json_safe_label(t) for t in left_out],
+    }
+    return {**keys, "warnings": [_left_out_sentence(keys)]}
+
+
+def _left_out_sentence(sens: Dict[str, Any]) -> str:
+    """Which post-treatment event times enter the analysis; ``target_label`` names the target."""
+    used, left_out = (
+        " and ".join(", ".join(map(str, sens[key])).rsplit(", ", 1))
+        for key in ("event_times_used", "event_times_left_out")
+    )
+    return f"HonestDiD keeps event times {used} for its analysis and leaves out {left_out}."
+
+
 def _grid_end_clause(sens: Dict[str, Any]) -> str:
     """`` (up to M = <largest M on the sensitivity grid>)``, or ``""`` without a grid."""
     evaluated = [p["M"] for p in sens.get("grid") or [] if isinstance(p.get("M"), (int, float))]
@@ -5623,6 +5650,8 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
     if sens.get("status") == "ran":
         bkd = sens.get("breakdown_M")
         conclusion = sens.get("conclusion")
+        if "event_times_left_out" in sens:
+            sentences.append(_left_out_sentence(sens))
         subject = _sensitivity_subject(sens)
         if conclusion == "single_M_precomputed":
             grid = sens.get("grid") or []
