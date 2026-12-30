@@ -7244,9 +7244,38 @@ class TestCovariateMeanUncertainty:
         gradients[1] = np.nan
         again = wooldridge_module._add_mean_influence(given, args[0], X, gradients, *args[3:])
         np.testing.assert_array_equal(again[keep], others[keep])
-        with pytest.warns(UserWarning, match="variances of the ATTs negative"):
-            none = wooldridge_module._add_mean_influence(-np.eye(3), *args)
-        assert np.isnan(none).all()
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            dict(),
+            dict(cluster="block"),
+            dict(cluster=False),
+            dict(cohort_trends=True),
+            dict(vcov_type="hc2"),
+            dict(vcov_type="hc2_bm"),
+        ],
+        ids=lambda params: str(params),
+    )
+    def test_nearly_collinear_powers(self, params):
+        """A birth year, its square and cube give the standard errors of the centred powers.
+
+        The covariance of the solver, which is less exact for the raw powers, does not enter.
+        """
+        d = self._panel(60, unbalanced=False)
+        d["block"] = d["unit"] // 3
+        year = np.random.default_rng(0).integers(1940, 1996, 60)[d["unit"]].astype(float)
+        errors = []
+        for x in (year, (year - 1968) / 16):
+            for power in (1, 2, 3):
+                d[f"x{power}"] = x**power
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                fit = WooldridgeDiD(**params).fit(
+                    d, "ols", "unit", "t", "g", exovar=["x1", "x2", "x3"]
+                )
+            errors.append({key: se for key, (se, _) in self._standard_errors(fit).items()})
+        assert errors[0] == pytest.approx(errors[1], rel=1e-8) and min(errors[1].values()) > 0
 
     @pytest.mark.parametrize("scale", [1.0, 1e-6, 1e6])
     @pytest.mark.parametrize(

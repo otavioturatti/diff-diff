@@ -44,6 +44,7 @@ from diff_diff._lone_clusters import LoneSide, LoneSides, enough_rows, sampling_
 from diff_diff.linalg import (
     _absorbed_fe_vcov_scale,
     _PoissonNotConverged,
+    _robust_vcov_factor,
     compute_robust_vcov,
     effective_cluster_count,
     solve_logit,
@@ -188,6 +189,8 @@ def _add_mean_influence(
     *,
     info: Optional[np.ndarray] = None,
     vcov_type: str = "hc1",
+    cluster_k_adjustment: int = 0,
+    fe_scale: float = 1.0,
 ) -> np.ndarray:
     """Covariance of the cell ATTs when the covariate means of the cells are estimated too.
 
@@ -200,6 +203,7 @@ def _add_mean_influence(
 
     ``X`` holds the columns with a coefficient, ``gradients`` the derivatives of the ATTs with
     respect to them (cells x columns), ``info`` the information weights of a GLM.
+    ``cluster_k_adjustment`` and ``fe_scale`` count absorbed fixed effects in the factor of ``hc1``.
     """
     known = np.isfinite(np.diag(gt_vcov))
     if not known.any():
@@ -229,23 +233,15 @@ def _add_mean_influence(
             )
         return influence.T @ influence
 
-    # The finite-sample factor of gt_vcov, whichever convention it follows. The meat of a survey
-    # design has it already.
-    ratio = 1.0
-    if resolved is None:
-        from_scores = np.diag(meat(scores))[known].sum()
-        if from_scores > 0:
-            ratio = np.diag(gt_vcov)[known].sum() / from_scores
-    if ratio < 0:
-        warnings.warn(
-            "WooldridgeDiD: rounding makes variances of the ATTs negative, because covariate "
-            "terms are nearly collinear. Standard errors, t-statistics, p-values and "
-            "confidence intervals are NaN.",
-            UserWarning,
-            stacklevel=4,
+    # The finite-sample factor of gt_vcov. The scores of hc2 and hc2_bm and the meat of a survey
+    # design need none.
+    factor = 1.0
+    if resolved is None and vcov_type == "hc1":
+        n_clusters = None if cluster_ids is None else effective_cluster_count(cluster_ids, bread)
+        factor = fe_scale * _robust_vcov_factor(
+            int(np.count_nonzero(bread > 0)), X.shape[1], n_clusters, cluster_k_adjustment
         )
-    factor = np.sqrt(ratio) if ratio >= 0 else np.nan
-    vcov = meat(factor * scores + mean_influence)
+    vcov = meat(np.sqrt(factor) * scores + mean_influence)
     vcov[~known, :] = vcov[:, ~known] = np.nan
     return vcov
 
@@ -3704,6 +3700,7 @@ class WooldridgeDiD(BaseEstimator):
         # rescaled (linalg's classical/hc1 gate); clustered and survey lanes
         # carry their own K accounting. NaN-void on a non-positive full-K df.
         _fe_rank_within: Optional[int] = None
+        _fe_scale_w = 1.0
         if (
             vcov is not None
             and cluster_ids is None
@@ -3868,6 +3865,8 @@ class WooldridgeDiD(BaseEstimator):
                     cluster_ids,
                     resolved,
                     vcov_type=self.vcov_type,
+                    cluster_k_adjustment=_cr1_k_adj_w,
+                    fe_scale=_fe_scale_w,
                 )
             assert sizes is not None
             unknown = _cells_without_slopes(
